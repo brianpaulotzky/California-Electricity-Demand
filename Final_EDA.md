@@ -280,4 +280,297 @@ A KPSS-based unit root test on the training data (2020–2044) indicates
 two rounds of differencing are needed to make the series stationary.
 This supports using d = 2 in the ARIMA model.
 
+No log or Box-Cox transformation was applied, since the variation in the
+series doesn’t grow with its level and there’s no seasonality to
+stabilize.
+
 ## Modeling
+
+All models are trained on 2020–2044 and tested on 2045–2050, so every
+model is scored on the same six years it never saw.
+
+``` r
+# ACF and PACF of the twice-differenced training data, to choose p and q
+train |>
+  gg_tsdisplay(difference(difference(demand_twh)), plot_type = 'partial') +
+  labs(title = 'Training data after two rounds of differencing')
+```
+
+    Warning: Removed 2 rows containing missing values or values outside the scale range
+    (`geom_line()`).
+
+    Warning: Removed 2 rows containing missing values or values outside the scale range
+    (`geom_point()`).
+
+![](Final_EDA_files/figure-commonmark/unnamed-chunk-11-1.png)
+
+After two rounds of differencing, the PACF shows a single significant
+spike at lag 1 and then cuts off, while the ACF decays gradually. This
+pattern points to an AR(1) model, so we selected ARIMA(1,2,0) as our
+manual specification.
+
+``` r
+# Fit Manual ARIMA(1,2,0) and let auto ARIMA search for a comparison
+fit_arima <- train |>
+  model(
+    arima_manual = ARIMA(demand_twh ~ pdq(1, 2, 0) + PDQ(0, 0, 0)),
+    arima_auto = ARIMA(demand_twh)
+  )
+
+fit_arima
+```
+
+    # A mable: 1 x 2
+        arima_manual     arima_auto
+             <model>        <model>
+    1 <ARIMA(1,2,0)> <ARIMA(1,2,0)>
+
+``` r
+fit_arima |> select(arima_manual) |> report()
+```
+
+    Series: demand_twh 
+    Model: ARIMA(1,2,0) 
+
+    Coefficients:
+             ar1
+          0.8406
+    s.e.  0.1049
+
+    sigma^2 estimated as 0.5258:  log likelihood=-25.21
+    AIC=54.41   AICc=55.01   BIC=56.68
+
+``` r
+# Forecast the 6 test years (2045-2050) and score against actual demand
+fc_arima <- fit_arima |> forecast(h = 6)
+
+fc_arima |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE) |>
+  knitr::kable(digits = 2)
+```
+
+| .model       | RMSE |  MAE | MAPE |
+|:-------------|-----:|-----:|-----:|
+| arima_auto   | 4.68 | 3.94 | 0.63 |
+| arima_manual | 4.68 | 3.94 | 0.63 |
+
+On the 2045–2050 test set, ARIMA(1,2,0) achieved an RMSE of 4.68 TWh, an
+MAE of 3.94 TWh, and a MAPE of 0.63%. On average, its forecasts missed
+actual demand by about 4 TWh per year, less than 1% of total demand. The
+manual and automatic models produced identical scores because the
+automatic search selected the same ARIMA(1,2,0) specification.
+
+``` r
+# Plot the ARIMA forecast against actual demand
+fc_arima |>
+  filter(.model == 'arima_manual') |>
+  autoplot(elec, level = c(80, 95)) +
+  geom_vline(xintercept = 2044, linetype = 'dashed') +
+  labs(title = 'California Electricity Demand Forecast',
+       subtitle = 'ARIMA(1,2,0) | Training: 2020–2044',
+       x = 'Year', y = 'Electricity Demand (TWh)') +
+  theme_minimal()
+```
+
+![](Final_EDA_files/figure-commonmark/unnamed-chunk-14-1.png)
+
+On the 2045–2050 test set, ARIMA(1,2,0) had an RMSE of 4.68 TWh, an MAE
+of 3.94 TWh, and a MAPE of 0.63%, meaning it missed actual demand by
+less than 1% on average. The forecast runs slightly high but stays
+within the 80% prediction interval every year and bends with the
+slowdown in growth instead of extending a straight line.
+
+``` r
+# Residual check: leftovers should look like random noise
+fit_arima |>
+  select(arima_manual) |>
+  gg_tsresiduals()
+```
+
+![](Final_EDA_files/figure-commonmark/unnamed-chunk-15-1.png)
+
+``` r
+augment(fit_arima) |>
+  filter(.model == 'arima_manual') |>
+  features(.innov, ljung_box, lag = 5, dof = 1)
+```
+
+    # A tibble: 1 × 3
+      .model       lb_stat lb_pvalue
+      <chr>          <dbl>     <dbl>
+    1 arima_manual    2.13     0.712
+
+The residuals behave like random noise, which is what a well-fitted
+model should leave behind. They fluctuate around zero with no visible
+pattern over time, all ACF bars stay within the significance bounds, and
+the histogram is centered near zero. The Ljung-Box test supports this (Q
+= 2.13, p = 0.71), indicating that the model captured the underlying
+structure of the data and that its prediction intervals are reliable.
+
+``` r
+# Hold out 2045-2050 as the test set
+test <- elec |>
+  filter(year >= 2045)
+
+# Fit a linear trend and a log-linear trend
+fit_tslm <- train |>
+  model(
+    TSLM = TSLM(demand_twh ~ trend()),
+    Log_TSLM = TSLM(log(demand_twh) ~ trend())
+  )
+
+fit_tslm
+```
+
+    # A mable: 1 x 2
+         TSLM Log_TSLM
+      <model>  <model>
+    1  <TSLM>   <TSLM>
+
+``` r
+fit_tslm |>
+  select(TSLM) |>
+  report()
+```
+
+    Series: demand_twh 
+    Model: TSLM 
+
+    Residuals:
+        Min      1Q  Median      3Q     Max 
+    -22.656 -14.749   2.089  11.178  40.433 
+
+    Coefficients:
+                Estimate Std. Error t value Pr(>|t|)    
+    (Intercept) 212.5176     7.0987   29.94   <2e-16 ***
+    trend()      15.0713     0.4775   31.56   <2e-16 ***
+    ---
+    Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+    Residual standard error: 17.22 on 23 degrees of freedom
+    Multiple R-squared: 0.9774, Adjusted R-squared: 0.9765
+    F-statistic: 996.2 on 1 and 23 DF, p-value: < 2.22e-16
+
+``` r
+fit_tslm |>
+  select(Log_TSLM) |>
+  report()
+```
+
+    Series: demand_twh 
+    Model: TSLM 
+    Transformation: log(demand_twh) 
+
+    Residuals:
+          Min        1Q    Median        3Q       Max 
+    -0.037864 -0.025860 -0.001231  0.022793  0.063098 
+
+    Coefficients:
+                 Estimate Std. Error t value Pr(>|t|)    
+    (Intercept) 5.4906451  0.0119475  459.56   <2e-16 ***
+    trend()     0.0373264  0.0008037   46.44   <2e-16 ***
+    ---
+    Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+    Residual standard error: 0.02898 on 23 degrees of freedom
+    Multiple R-squared: 0.9894, Adjusted R-squared: 0.989
+    F-statistic:  2157 on 1 and 23 DF, p-value: < 2.22e-16
+
+We fit two regression models on the training years. TSLM assumes demand
+grows by the same number of TWh each year, while Log-TSLM assumes it
+grows by the same percentage each year. Both draw a straight line
+through time, so neither can bend with the slowdown we saw in the EDA.
+
+``` r
+# Coefficients and fit statistics for both models
+fit_tslm |>
+  tidy()
+```
+
+    # A tibble: 4 × 6
+      .model   term        estimate std.error statistic  p.value
+      <chr>    <chr>          <dbl>     <dbl>     <dbl>    <dbl>
+    1 TSLM     (Intercept) 213.      7.10          29.9 6.34e-20
+    2 TSLM     trend()      15.1     0.478         31.6 1.93e-20
+    3 Log_TSLM (Intercept)   5.49    0.0119       460.  4.38e-47
+    4 Log_TSLM trend()       0.0373  0.000804      46.4 3.06e-24
+
+``` r
+fit_tslm |>
+  glance() |>
+  select(.model, r_squared, adj_r_squared, AIC, AICc, BIC)
+```
+
+    # A tibble: 2 × 6
+      .model   r_squared adj_r_squared   AIC  AICc   BIC
+      <chr>        <dbl>         <dbl> <dbl> <dbl> <dbl>
+    1 TSLM         0.977         0.976  146.  147.  150.
+    2 Log_TSLM     0.989         0.989 -173. -172. -169.
+
+Both models fit the training data closely on paper, with high R² values.
+The AICc values can’t be compared between the two, though, since
+Log-TSLM is fit on the log scale. Test accuracy is the fair way to
+compare them.
+
+``` r
+# Forecast the test years and plot against actual demand
+fc_tslm <- fit_tslm |>
+  forecast(new_data = test)
+
+fc_tslm |>
+  autoplot(elec, level = c(80, 95)) +
+  geom_vline(xintercept = 2044, linetype = "dashed") +
+  labs(
+    title = "California Electricity Demand Forecast",
+    subtitle = "TSLM vs. Log-TSLM | Training: 2020–2044",
+    x = "Year",
+    y = "Electricity Demand (TWh)",
+    colour = "Model",
+    fill = "Model"
+  ) +
+  theme_minimal()
+```
+
+![](Final_EDA_files/figure-commonmark/unnamed-chunk-18-1.png)
+
+Both forecasts keep climbing in a straight line while actual demand
+flattens. TSLM finishes around 680 TWh in 2050 against an actual 632,
+and actual demand drops below even its 95% interval in the last few
+years. Log-TSLM does worse. Because percentage growth compounds, it
+reaches about 770 TWh, and actual demand sits below its entire interval
+from the very first test year. Neither model can capture the slowdown in
+growth, which is exactly what ARIMA handles.
+
+``` r
+# Training accuracy
+fit_tslm |>
+  accuracy() |>
+  select(.model, RMSE, MAE, MAPE, MASE)
+```
+
+    # A tibble: 2 × 5
+      .model    RMSE   MAE  MAPE  MASE
+      <chr>    <dbl> <dbl> <dbl> <dbl>
+    1 TSLM      16.5 13.9   3.97 1.02 
+    2 Log_TSLM  10.8  9.41  2.40 0.693
+
+``` r
+# Test accuracy (2045-2050)
+fc_tslm |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE)
+```
+
+    # A tibble: 2 × 4
+      .model    RMSE   MAE  MAPE
+      <chr>    <dbl> <dbl> <dbl>
+    1 Log_TSLM  92.4  85.4 13.7 
+    2 TSLM      28.3  23.3  3.73
+
+On the training years, Log-TSLM fit better than TSLM (RMSE 10.8 vs 16.5
+TWh). On the 2045–2050 test set, that flipped. TSLM had an RMSE of 28.3
+TWh and Log-TSLM 92.4 TWh, both far worse than ARIMA’s 4.68. Log-TSLM’s
+percentage growth matched the steep rise of the 2030s but kept
+compounding after demand slowed. A model that fits the past well can
+still forecast poorly when the pattern changes.
