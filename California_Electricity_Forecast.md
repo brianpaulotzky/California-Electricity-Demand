@@ -175,7 +175,7 @@ elec |>
        x = "Year", y = 'Demand (TWh)')
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-5-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-5-1.png)
 
 Demand more than doubles over the period, rising from 268 TWh to 632
 TWh. The curve is S-shaped. Growth starts slowly, accelerates through
@@ -190,7 +190,7 @@ elec |>
   labs(title = 'STL Decomposition: California Electricity Demand')
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-6-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-6-1.png)
 
 The STL decomposition confirms that trend explains nearly all of the
 series. There’s no seasonal component, since the data is yearly, and the
@@ -208,7 +208,7 @@ elec |>
     Warning: Removed 1 row containing missing values or values outside the scale range
     (`geom_line()`).
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-7-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-7-1.png)
 
 Looking at the yearly change shows the S-curve more clearly. Growth
 climbs from about 3 TWh in 2021 to a peak of about 21 TWh around 2035,
@@ -229,7 +229,7 @@ energy_ca |>
       x = 'year', y= 'Demand (TWh)', fill = 'sector')
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-8-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-8-1.png)
 
 Breaking demand down by sector shows where the growth comes from.
 Transportation rises from nearly zero in 2020 to roughly 225 TWh by
@@ -255,7 +255,7 @@ energy_ca |>
     Warning: Removed 4 rows containing missing values or values outside the scale range
     (`geom_line()`).
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-9-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-9-1.png)
 
 The yearly change by sector shows the overall growth peak comes almost
 entirely from transportation. Its growth climbs to about 13 TWh per year
@@ -302,7 +302,7 @@ train |>
     Warning: Removed 2 rows containing missing values or values outside the scale range
     (`geom_point()`).
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-11-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-11-1.png)
 
 After two rounds of differencing, the PACF shows a single significant
 spike at lag 1 and then cuts off, while the ACF decays gradually. This
@@ -373,7 +373,7 @@ fc_arima |>
   theme_minimal()
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-14-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-14-1.png)
 
 On the 2045–2050 test set, ARIMA(1,2,0) had an RMSE of 4.68 TWh, an MAE
 of 3.94 TWh, and a MAPE of 0.63%, meaning it missed actual demand by
@@ -388,7 +388,7 @@ fit_arima |>
   gg_tsresiduals()
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-15-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-15-1.png)
 
 ``` r
 augment(fit_arima) |>
@@ -532,7 +532,7 @@ fc_tslm |>
   theme_minimal()
 ```
 
-![](Final_EDA_files/figure-commonmark/unnamed-chunk-18-1.png)
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-18-1.png)
 
 Both forecasts keep climbing in a straight line while actual demand
 flattens. TSLM finishes around 680 TWh in 2050 against an actual 632,
@@ -574,3 +574,186 @@ TWh and Log-TSLM 92.4 TWh, both far worse than ARIMA’s 4.68. Log-TSLM’s
 percentage growth matched the steep rise of the 2030s but kept
 compounding after demand slowed. A model that fits the past well can
 still forecast poorly when the pattern changes.
+
+``` r
+# Fit auto ETS (chosen by AICc) and manual ETS(A,A,N)
+fit_ets <- train |>
+  model(
+    ETS_auto   = ETS(demand_twh),
+    ETS_manual = ETS(demand_twh ~ error("A") + trend("A") + season("N"))
+  )
+
+fit_ets
+```
+
+    # A mable: 1 x 2
+          ETS_auto   ETS_manual
+           <model>      <model>
+    1 <ETS(A,A,N)> <ETS(A,A,N)>
+
+``` r
+fit_ets |>
+  select(ETS_auto) |>
+  report()
+```
+
+    Series: demand_twh 
+    Model: ETS(A,A,N) 
+      Smoothing parameters:
+        alpha = 0.9998998 
+        beta  = 0.9998998 
+
+      Initial states:
+        l[0]     b[0]
+     264.555 2.923256
+
+      sigma^2:  1.8715
+
+         AIC     AICc      BIC 
+    101.7818 104.9397 107.8762 
+
+The automatic ETS search landed on ETS(A,A,N), the same model we picked
+by hand, so both agree on an additive trend with no seasonality. Both
+smoothing parameters sit right at 1, which means the model basically
+just looks at the most recent year. It takes the latest level and the
+latest yearly change and runs them forward in a straight line, with no
+way to slow down as growth eases.
+
+``` r
+# Forecast the test years and score against actual demand
+fc_ets <- fit_ets |>
+  forecast(h = 6)
+
+fc_ets |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE)
+```
+
+    # A tibble: 2 × 4
+      .model      RMSE   MAE  MAPE
+      <chr>      <dbl> <dbl> <dbl>
+    1 ETS_auto    16.3  13.5  2.16
+    2 ETS_manual  16.3  13.5  2.16
+
+Both ETS models scored the same on the 2045–2050 test set, since they’re
+the same model: an RMSE of 16.25 TWh, an MAE of 13.50 TWh, and a MAPE of
+2.16%. That beats both regression models but is still about three and a
+half times worse than ARIMA’s 4.68. Because ETS keeps pushing the last
+yearly change forward, it overshoots once demand starts to level off.
+
+``` r
+# Plot the ETS(A,A,N) forecast against actual demand
+fc_ets |>
+  filter(.model == "ETS_manual") |>
+  autoplot(elec, level = c(80, 95)) +
+  geom_vline(xintercept = 2044, linetype = "dashed") +
+  labs(
+    title = "California Electricity Demand Forecast",
+    subtitle = "ETS(A,A,N) | Training: 2020–2044",
+    x = "Year",
+    y = "Electricity Demand (TWh)"
+  ) +
+  theme_minimal()
+```
+
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-22-1.png)
+
+The ETS forecast keeps climbing in a straight line while actual demand
+starts to flatten, finishing around 660 TWh in 2050 against an actual
+632. By the last few years, actual demand is sitting at the very bottom
+of the 95% interval, so the model was pretty confident in a trend that
+didn’t hold up.
+
+``` r
+# Drift benchmark: extends the average yearly change forward
+fit_drift <- train |>
+  model(Drift = RW(demand_twh ~ drift()))
+
+fc_drift <- fit_drift |>
+  forecast(h = 6)
+
+fc_drift |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE)
+```
+
+    # A tibble: 1 × 4
+      .model  RMSE   MAE  MAPE
+      <chr>  <dbl> <dbl> <dbl>
+    1 Drift   26.5  22.8  3.65
+
+The drift benchmark just takes the average yearly change from the
+training years and keeps adding it. On the test set it had an RMSE of
+26.52 TWh, an MAE of 22.78 TWh, and a MAPE of 3.65%. That’s the bar
+every real model has to clear. ARIMA and ETS beat it easily, but both
+regression models did worse than this simple rule, which shows how badly
+a fixed trend handles the slowdown.
+
+``` r
+# Test accuracy for every model, ranked by RMSE
+bind_rows(
+  accuracy(fc_arima, elec),
+  accuracy(fc_tslm, elec),
+  accuracy(fc_ets, elec),
+  accuracy(fc_drift, elec)
+) |>
+  filter(!.model %in% c('arima_auto', 'ETS_auto')) |>
+  select(.model, RMSE, MAE, MAPE) |>
+  arrange(RMSE) |>
+  knitr::kable(digits = 2)
+```
+
+| .model       |  RMSE |   MAE |  MAPE |
+|:-------------|------:|------:|------:|
+| arima_manual |  4.68 |  3.94 |  0.63 |
+| ETS_manual   | 16.25 | 13.50 |  2.16 |
+| Drift        | 26.52 | 22.78 |  3.65 |
+| TSLM         | 28.34 | 23.32 |  3.73 |
+| Log_TSLM     | 92.41 | 85.42 | 13.72 |
+
+``` r
+# All forecasts against actual demand, 2035-2050
+fc_all <- bind_rows(
+  as_tibble(fc_arima),
+  as_tibble(fc_tslm),
+  as_tibble(fc_ets),
+  as_tibble(fc_drift)
+) |>
+  filter(!.model %in% c('arima_auto', 'ETS_auto')) |>
+  select(year, .model, .mean)
+
+ggplot() +
+  geom_line(data = elec |> filter(year >= 2035),
+            aes(year, demand_twh), colour = 'black', linewidth = 1) +
+  geom_line(data = fc_all, aes(year, .mean, colour = .model)) +
+  geom_vline(xintercept = 2044, linetype = 'dashed') +
+  labs(title = 'Test Forecasts vs. Actual Demand',
+       subtitle = 'Black = actual | Training: 2020–2044',
+       x = 'Year', y = 'Electricity Demand (TWh)', colour = 'Model') +
+  theme_minimal()
+```
+
+![](California_Electricity_Forecast_files/figure-commonmark/unnamed-chunk-25-1.png)
+
+Every model starts close to actual demand in 2045, but they spread apart
+fast. ARIMA stays closest, bending with the curve and finishing just
+above 632 TWh. ETS, drift, and TSLM keep climbing in nearly straight
+lines and finish 30 to 50 TWh too high. Log-TSLM is off from the first
+year and ends near 770 TWh, because its percentage growth compounds
+while real demand levels off.
+
+## Conclusion
+
+ARIMA(1,2,0) was the clear winner, with a test RMSE of 4.68 TWh, about a
+third of ETS (16.25) and far ahead of drift (26.52), TSLM (28.34), and
+Log-TSLM (92.41). It was the only model that could bend with the
+slowdown in demand growth after 2040, and its residuals passed the
+Ljung-Box test (p = 0.71), so it captured the pattern in the data. Every
+other model pushed a fixed trend forward and overshot. Both regression
+models lost to the simple drift benchmark even though they fit the
+training data well, which shows that a good fit on the past doesn’t
+guarantee good forecasts.
+
+One caveat, the data are projections from a scenario model, not real
+meter readings, so these results show how well each method follows a
+smooth projected path, not how it would perform on actual demand.
