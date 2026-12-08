@@ -10,7 +10,7 @@ format: gfm
 
 ## Setup
 
-```{r}
+```{r setup}
 library(tidyverse)
 library(fpp3)
 library(urca)
@@ -18,7 +18,7 @@ library(urca)
 
 ## Data Preparation
 
-```{r}
+```{r data prep}
 # Load data and take a peek
 energy_ca <- read_csv('data/energy_ca.csv')
   glimpse(energy_ca)
@@ -26,7 +26,7 @@ energy_ca <- read_csv('data/energy_ca.csv')
 
 Each row is one slice of California's energy use. One technology, in one sector, using one fuel, for one year. VALUE is energy use in mmBtu.
 
-```{r}
+```{r columns}
 # What is actually inside these columns
 energy_ca |> count(SCENARIO)
 energy_ca |> count(final_energy, sort = TRUE)
@@ -37,7 +37,7 @@ sum(is.na(energy_ca$VALUE))
 
 The data covers a single scenario (Central), 28 fuel types, and 4 sectors (commercial, productive, residential, transportation), across all 31 years from 2020 to 2050. There are no missing values in VALUE.
 
-```{r}
+```{r groups}
 # Now lets build
 # Filter energy to electricity, group by year(31), and convert mmBtu -> twh
 elec <- energy_ca |>
@@ -53,7 +53,7 @@ We kept electricity only, added up every sector and technology into one total pe
 
 ## Exploratory Data Analysis
 
-```{r}
+```{r eda demand plot}
 # Plot!
 elec |>
   autoplot(demand_twh) +
@@ -64,7 +64,7 @@ elec |>
 
 Demand more than doubles over the period, rising from 268 TWh to 632 TWh. The curve is S-shaped. Growth starts slowly, accelerates through the 2030s, and levels off in the 2040s.
 
-```{r}
+```{r demand stl}
 # Run an STL decomposition to split demand into trend + remainder
 elec |>
   model(STL(demand_twh)) |>
@@ -75,7 +75,7 @@ elec |>
 
 The STL decomposition confirms that trend explains nearly all of the series. There's no seasonal component, since the data is yearly, and the remainder never exceeds about 3 TWh, under 1% of demand.
 
-```{r}
+```{r year over year}
 # Time to dive deeper into the year-over-Year difference in growth
 elec |>
   mutate(growth = difference(demand_twh)) |>
@@ -86,7 +86,7 @@ elec |>
 
 Looking at the yearly change shows the S-curve more clearly. Growth climbs from about 3 TWh in 2021 to a peak of about 21 TWh around 2035, then falls back to about 5 TWh by 2050. Demand never declines. It keeps rising, just more slowly after 2035. This slowdown is the key pattern a good forecast needs to capture, since a model that assumes steady growth will overshoot the later years.
 
-```{r}
+```{r sector breakdown}
 # What does electricity demand in California look like by sector?t
 energy_ca |>
   filter(final_energy == 'electricity') |>
@@ -100,7 +100,7 @@ energy_ca |>
 
 Breaking demand down by sector shows where the growth comes from. Transportation rises from nearly zero in 2020 to roughly 225 TWh by 2050, about a third of total demand, as vehicles shift from gasoline to electricity. The commercial, residential, and productive sectors also grow, but much more gradually.
 
-```{r}
+```{r sector yearbyyear}
 # What does the Year-over-Year change by sector look like?
 energy_ca |>
   filter(final_energy == 'electricity') |>
@@ -117,7 +117,7 @@ energy_ca |>
 
 The yearly change by sector shows the overall growth peak comes almost entirely from transportation. Its growth climbs to about 13 TWh per year around 2035, then falls to about 2 TWh by 2050 as electric vehicle adoption matures. The other sectors grow at a steady 0.5–3.5 TWh per year throughout. This explains the overall slowdown. Once the shift to electric vehicles levels off, total demand growth slows with it.
 
-```{r}
+```{r train}
 
 train <- elec |> filter(year <= 2044)
 
@@ -128,3 +128,80 @@ train |>
 A KPSS-based unit root test on the training data (2020–2044) indicates two rounds of differencing are needed to make the series stationary. This supports using d = 2 in the ARIMA model.
 
 ## Modeling
+```{r TSLM and log-TSLM modeling}
+
+train <- elec |>
+  filter(year <= 2044)
+
+test <- elec |>
+  filter(year >= 2045)
+
+# TSLM and Log-TSLM Models
+fit_tslm <- train |>
+  model(
+    TSLM = TSLM(demand_twh ~ trend()),
+    Log_TSLM = TSLM(log(demand_twh) ~ trend())
+  )
+
+fit_tslm
+
+
+fit_tslm |>
+  select(TSLM) |>
+  report()
+
+fit_tslm |>
+  select(Log_TSLM) |>
+  report()
+
+# stats
+fit_tslm |>
+  tidy()
+
+# measures
+fit_tslm |>
+  glance() |>
+  select(
+    .model,
+    r_squared,
+    adj_r_squared,
+    AIC,
+    AICc,
+    BIC
+  )
+
+# forecasts
+fc_tslm <- fit_tslm |>
+  forecast(new_data = test)
+
+fc_tslm
+
+# Visualize
+fc_tslm |>
+  autoplot(elec, level = c(80, 95)) +
+  geom_vline(
+    xintercept = 2044,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "California Electricity Demand Forecast",
+    subtitle = "TSLM vs. Log-TSLM | Training: 2020–2044",
+    x = "Year",
+    y = "Electricity Demand (TWh)",
+    colour = "Model",
+    fill = "Model"
+  ) +
+  theme_minimal()
+
+# Training accuracy
+fit_tslm |>
+  accuracy() |>
+  select(
+    .model,
+    RMSE,
+    MAE,
+    MAPE,
+    MASE
+  )
+```
+
