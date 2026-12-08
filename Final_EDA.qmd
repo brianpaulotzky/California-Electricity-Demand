@@ -264,3 +264,108 @@ fc_tslm |>
 ```
 
 On the training years, Log-TSLM fit better than TSLM (RMSE 10.8 vs 16.5 TWh). On the 2045–2050 test set, that flipped. TSLM had an RMSE of 28.3 TWh and Log-TSLM 92.4 TWh, both far worse than ARIMA's 4.68. Log-TSLM's percentage growth matched the steep rise of the 2030s but kept compounding after demand slowed. A model that fits the past well can still forecast poorly when the pattern changes.
+
+```{r}
+# Fit auto ETS (chosen by AICc) and manual ETS(A,A,N)
+fit_ets <- train |>
+  model(
+    ETS_auto   = ETS(demand_twh),
+    ETS_manual = ETS(demand_twh ~ error("A") + trend("A") + season("N"))
+  )
+
+fit_ets
+
+fit_ets |>
+  select(ETS_auto) |>
+  report()
+```
+
+The automatic ETS search landed on ETS(A,A,N), the same model we picked by hand, so both agree on an additive trend with no seasonality. Both smoothing parameters sit right at 1, which means the model basically just looks at the most recent year. It takes the latest level and the latest yearly change and runs them forward in a straight line, with no way to slow down as growth eases.
+
+```{r}
+# Forecast the test years and score against actual demand
+fc_ets <- fit_ets |>
+  forecast(h = 6)
+
+fc_ets |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE)
+```
+
+Both ETS models scored the same on the 2045–2050 test set, since they're the same model: an RMSE of 16.25 TWh, an MAE of 13.50 TWh, and a MAPE of 2.16%. That beats both regression models but is still about three and a half times worse than ARIMA's 4.68. Because ETS keeps pushing the last yearly change forward, it overshoots once demand starts to level off.
+
+```{r}
+# Plot the ETS(A,A,N) forecast against actual demand
+fc_ets |>
+  filter(.model == "ETS_manual") |>
+  autoplot(elec, level = c(80, 95)) +
+  geom_vline(xintercept = 2044, linetype = "dashed") +
+  labs(
+    title = "California Electricity Demand Forecast",
+    subtitle = "ETS(A,A,N) | Training: 2020–2044",
+    x = "Year",
+    y = "Electricity Demand (TWh)"
+  ) +
+  theme_minimal()
+```
+
+The ETS forecast keeps climbing in a straight line while actual demand starts to flatten, finishing around 660 TWh in 2050 against an actual 632. By the last few years, actual demand is sitting at the very bottom of the 95% interval, so the model was pretty confident in a trend that didn't hold up.
+
+```{r}
+# Drift benchmark: extends the average yearly change forward
+fit_drift <- train |>
+  model(Drift = RW(demand_twh ~ drift()))
+
+fc_drift <- fit_drift |>
+  forecast(h = 6)
+
+fc_drift |>
+  accuracy(elec) |>
+  select(.model, RMSE, MAE, MAPE)
+```
+
+The drift benchmark just takes the average yearly change from the training years and keeps adding it. On the test set it had an RMSE of 26.52 TWh, an MAE of 22.78 TWh, and a MAPE of 3.65%. That's the bar every real model has to clear. ARIMA and ETS beat it easily, but both regression models did worse than this simple rule, which shows how badly a fixed trend handles the slowdown.
+
+```{r}
+# Test accuracy for every model, ranked by RMSE
+bind_rows(
+  accuracy(fc_arima, elec),
+  accuracy(fc_tslm, elec),
+  accuracy(fc_ets, elec),
+  accuracy(fc_drift, elec)
+) |>
+  filter(!.model %in% c('arima_auto', 'ETS_auto')) |>
+  select(.model, RMSE, MAE, MAPE) |>
+  arrange(RMSE) |>
+  knitr::kable(digits = 2)
+```
+
+```{r}
+# All forecasts against actual demand, 2035-2050
+fc_all <- bind_rows(
+  as_tibble(fc_arima),
+  as_tibble(fc_tslm),
+  as_tibble(fc_ets),
+  as_tibble(fc_drift)
+) |>
+  filter(!.model %in% c('arima_auto', 'ETS_auto')) |>
+  select(year, .model, .mean)
+
+ggplot() +
+  geom_line(data = elec |> filter(year >= 2035),
+            aes(year, demand_twh), colour = 'black', linewidth = 1) +
+  geom_line(data = fc_all, aes(year, .mean, colour = .model)) +
+  geom_vline(xintercept = 2044, linetype = 'dashed') +
+  labs(title = 'Test Forecasts vs. Actual Demand',
+       subtitle = 'Black = actual | Training: 2020–2044',
+       x = 'Year', y = 'Electricity Demand (TWh)', colour = 'Model') +
+  theme_minimal()
+```
+
+Every model starts close to actual demand in 2045, but they spread apart fast. ARIMA stays closest, bending with the curve and finishing just above 632 TWh. ETS, drift, and TSLM keep climbing in nearly straight lines and finish 30 to 50 TWh too high. Log-TSLM is off from the first year and ends near 770 TWh, because its percentage growth compounds while real demand levels off.
+
+## Conclusion
+
+ARIMA(1,2,0) was the clear winner, with a test RMSE of 4.68 TWh, about a third of ETS (16.25) and far ahead of drift (26.52), TSLM (28.34), and Log-TSLM (92.41). It was the only model that could bend with the slowdown in demand growth after 2040, and its residuals passed the Ljung-Box test (p = 0.71), so it captured the pattern in the data. Every other model pushed a fixed trend forward and overshot. Both regression models lost to the simple drift benchmark even though they fit the training data well, which shows that a good fit on the past doesn't guarantee good forecasts.
+
+One caveat, the data are projections from a scenario model, not real meter readings, so these results show how well each method follows a smooth projected path, not how it would perform on actual demand.
