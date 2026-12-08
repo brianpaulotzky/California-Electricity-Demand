@@ -19,10 +19,3 @@ Consistency is needed so that the outcomes of each forecasting model can be comp
 Overall, the team came to some different conclusions based upon the models that were used, TSLM, ETS, and ARIMA. For one of the three models, Log-linear TSLM, the power trends were downward from 2020 to around 2045 then heading back upwards between 2045 and 2055. The last models, ETS and ARIMA, the trends seemed to be going upwards for energy consumption forecasts as the years went on towards 2055. More analysis will have to be completed to better understand the differences in these conclusions and possibly different choices of models will be made as we get closer to the final drafts.
 
 The Log-linear TSLM performed best for TSLM models at an AICc of -229 and the ARIMA had an RMSE of 4.7 TwH thus getting extremely close to nominal values for errors.
-
-<img width="610" height="320" alt="000028" src="https://github.com/user-attachments/assets/90ecd14f-a4fa-4470-b83f-3497e51c8c42" />
-
-<img width="610" height="320" alt="00002e" src="https://github.com/user-attachments/assets/1930d0a3-b237-43db-b598-9b3d324ef5f1" />
-
-<img width="610" height="320" alt="00002a" src="https://github.com/user-attachments/assets/20633ac5-4740-42a5-ab9f-96e7447ae4af" />
-
