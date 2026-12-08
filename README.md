@@ -1,7 +1,7 @@
 # California Electricity Demand Forecasting
 
 **ADS-506 Applied Time Series Analysis, Group 4**
-Brian Paulotzky, Guillermo Valencia, Nessa Jafari
+Brian Paulotzky, Guillermo Valencia, Nessa Jafari | 
 University of San Diego | Professor Jules Malin
 
 ## Overview
