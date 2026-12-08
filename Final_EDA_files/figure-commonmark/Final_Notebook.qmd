@@ -1,0 +1,281 @@
+
+```{r}
+#| label: setup
+#| include: false
+library(fpp3)     # tsibble, fable, feasts, dplyr, tidyr, ggplot2
+library(readr)
+library(scales)
+
+theme_set(theme_gray(base_size = 12))
+dir.create("figures", showWarnings = FALSE)
+fmt <- function(x, d = 1) format(round(x, d), big.mark = ",", nsmall = d)
+show_save <- function(p, file, w, h) {
+  ggsave(file.path("figures", file), p, width = w, height = h, dpi = 300)
+  p
+}
+
+# ---- OPTIONAL: set by hand if the auto-pick is wrong ----------------
+year_col   <- NA   # e.g. "year"
+value_col  <- NA   # e.g. "value"  (energy amount in mmBtu)
+state_col  <- NA
+scen_col   <- NA
+fuel_col   <- NA
+sector_col <- NA
+# ---------------------------------------------------------------------
+
+raw <- read_csv("Energy.csv", show_col_types = FALSE, guess_max = 100000)
+names(raw) <- tolower(trimws(names(raw)))
+
+pick <- function(manual, pat) {
+  if (!is.na(manual)) return(tolower(manual))
+  hit <- names(raw)[grepl(pat, names(raw))]
+  if (length(hit)) hit[1] else NA_character_
+}
+year_col   <- pick(year_col,   "^year|^date|^time|timestamp")
+state_col  <- pick(state_col,  "^state|geograph|region|location")
+scen_col   <- pick(scen_col,   "scenario")
+fuel_col   <- pick(fuel_col,   "fuel|carrier")
+sector_col <- pick(sector_col, "^sector")
+
+tv    <- raw[[year_col]]
+years <- if (inherits(tv, c("Date", "POSIXt"))) as.integer(format(tv, "%Y")) else
+  suppressWarnings(as.integer(substr(trimws(as.character(tv)), 1, 4)))
+
+keep <- rep(TRUE, nrow(raw))
+filter_log <- character()
+apply_f <- function(col, pat, label) {
+  if (is.na(col)) { filter_log <<- c(filter_log, paste(label, ": no column, skipped")); return(invisible()) }
+  m <- grepl(pat, tolower(trimws(as.character(raw[[col]]))))
+  if (!any(m & keep)) {
+    filter_log <<- c(filter_log, paste(label, ": no match, skipped"))
+  } else {
+    keep <<- keep & m
+    filter_log <<- c(filter_log, paste(label, ":", format(sum(keep), big.mark = ","), "rows"))
+  }
+}
+apply_f(state_col, "^ca$|^06$|^6$|california", "State = California")
+apply_f(scen_col,  "central",                  "Scenario = Central")
+apply_f(fuel_col,  "elec",                     "Fuel = electricity")
+keep <- keep & !is.na(years) & years >= 2020 & years <= 2050
+
+# Energy column = numeric, not year/ID-like, with the largest totals
+if (is.na(value_col)) {
+  num_cols <- setdiff(names(raw)[sapply(raw, is.numeric)], year_col)
+  num_cols <- num_cols[!grepl("year|^id$|_id$|index|fips|code|^\\.\\.\\.|^x1$|unnamed|month|day|hour", num_cols)]
+  totals   <- sapply(num_cols, \(c) sum(abs(raw[[c]][keep]), na.rm = TRUE))
+  value_col <- names(which.max(totals))
+}
+
+df <- tibble(year   = years[keep],
+             value  = as.numeric(raw[[value_col]][keep]),
+             sector = if (!is.na(sector_col)) as.character(raw[[sector_col]][keep]) else "All sectors")
+rm(raw); invisible(gc())
+
+MMBTU_PER_TWH <- 3412142   # 1 TWh = 3,412,142 mmBtu
+
+# ---- The two objects every number below comes from -------------------
+# elec  : annual California electricity demand, 2020–2050 (tsibble, twh column)
+# train : 2020–2044;  test = 2045–2050
+elec <- df |>
+  summarise(mmbtu = sum(value, na.rm = TRUE), .by = year) |>
+  mutate(twh = mmbtu / MMBTU_PER_TWH) |>
+  arrange(year) |>
+  as_tsibble(index = year)
+train <- elec |> filter(year <= 2044)
+test  <- elec |> filter(year >= 2045)
+# ---------------------------------------------------------------------
+
+if (length(unique(round(elec$mmbtu))) == 1)
+  stop("Every year has the same total, so '", value_col,
+       "' is not the energy column. Set value_col at the top of the setup chunk.")
+
+# Key numbers used in the text
+d2020 <- elec$twh[elec$year == 2020]
+d2050 <- elec$twh[elec$year == 2050]
+ratio <- d2050 / d2020
+cagr  <- 100 * (ratio^(1 / 30) - 1)
+double_year <- suppressWarnings(min(elec$year[elec$twh >= 2 * d2020]))
+
+yoy <- elec |>
+  as_tibble() |>
+  mutate(change = twh - lag(twh), pct = 100 * (twh / lag(twh) - 1)) |>
+  filter(!is.na(change))
+peak_year <- yoy$year[which.max(yoy$change)]
+peak_twh  <- max(yoy$change)
+train_avg <- mean(yoy$change[yoy$year <= 2044])
+test_avg  <- mean(yoy$change[yoy$year >= 2045])
+early_pct <- mean(yoy$pct[yoy$year <= 2030])
+late_pct  <- mean(yoy$pct[yoy$year >= 2045])
+
+by_sector <- df |>
+  summarise(twh = sum(value, na.rm = TRUE) / MMBTU_PER_TWH, .by = c(year, sector))
+sector_growth <- by_sector |>
+  filter(year %in% c(2020, 2050)) |>
+  pivot_wider(names_from = year, values_from = twh, names_prefix = "y") |>
+  mutate(growth = y2050 - y2020, share = 100 * growth / sum(growth)) |>
+  arrange(desc(growth))
+```
+
+
+
+| Data check | Result |
+|---|---|
+| Year column / energy column | `r year_col` / `r value_col` |
+| Filters | `r paste(filter_log, collapse = "; ")` |
+| Years in series | `r nrow(elec)` (`r min(elec$year)`–`r max(elec$year)`) |
+| Missing years | `r sum(!(2020:2050 %in% elec$year))` |
+| Train / test years | `r nrow(train)` / `r nrow(test)` |
+
+## Finding 1: Demand more than doubles
+
+```{r}
+#| label: fig-trend
+#| fig-cap: "Annual California electricity demand, Central scenario"
+#| fig-width: 8
+#| fig-height: 4.5
+show_save(
+  ggplot(elec, aes(year, twh)) +
+    annotate("rect", xmin = 2044.5, xmax = 2050.5, ymin = -Inf, ymax = Inf,
+             fill = "goldenrod", alpha = 0.2) +
+    geom_hline(yintercept = 2 * d2020, linetype = "dashed", colour = "grey35") +
+    annotate("text", x = 2020.5, y = 2 * d2020, label = "2× the 2020 level",
+             hjust = 0, vjust = -0.5, size = 3.5) +
+    geom_line(linewidth = 1) +
+    geom_point(size = 1.5) +
+    scale_x_continuous(breaks = seq(2020, 2050, by = 5)) +
+    scale_y_continuous(labels = comma) +
+    labs(title = "California Electricity Demand, 2020–2050 (Central Scenario)",
+         subtitle = "Shaded = test period (2045–2050)",
+         x = "Year", y = "Annual Electricity Demand (TWh)"),
+  "1_demand_trend.png", 8, 4.5)
+```
+
+**Finding.**  The path is S-shaped: slow at first, steep in the middle, flatter at the end. We found no missing years and no outliers. The series is very smooth because it comes from a projection model, not metered usage.
+
+## Finding 2: Growth peaks, then slows
+
+```{r}
+#| label: fig-yoy
+#| fig-cap: "Year-over-year change in annual demand"
+#| fig-width: 8
+#| fig-height: 4.5
+show_save(
+  ggplot(yoy, aes(year, change, fill = year >= 2045)) +
+    geom_col() +
+    geom_hline(yintercept = 0) +
+    geom_hline(yintercept = train_avg, linetype = "dashed", colour = "grey25") +
+    scale_fill_manual(values = c(`FALSE` = "grey35", `TRUE` = "goldenrod"),
+                      labels = c("Training (2021–2044)", "Test (2045–2050)"), name = NULL) +
+    scale_x_continuous(breaks = seq(2020, 2050, by = 5)) +
+    scale_y_continuous(labels = comma) +
+    labs(title = "Year-over-Year Change in Electricity Demand",
+         subtitle = paste0("Peak growth in ", peak_year,
+                           " · dashed = training-period average"),
+         x = "Year", y = "Change from prior year (TWh)") +
+    theme(legend.position = "bottom"),
+  "2_yoy_change.png", 8, 4.5)
+```
+
+
+## Finding 3: A few sectors drive the growth
+
+```{r}
+#| label: fig-sector
+#| fig-cap: "Electricity demand by sector, stacked to the total"
+#| fig-width: 8
+#| fig-height: 4.5
+show_save(
+  ggplot(by_sector, aes(year, twh, fill = sector)) +
+    geom_area(colour = "white", linewidth = 0.2) +
+    geom_vline(xintercept = 2044.5, linetype = "dashed") +
+    scale_x_continuous(breaks = seq(2020, 2050, by = 5)) +
+    scale_y_continuous(labels = comma) +
+    labs(title = "Electricity Demand by Sector",
+         subtitle = "Dashed line = start of test period (2045)",
+         x = "Year", y = "Annual Electricity Demand (TWh)", fill = "Sector"),
+  "3_by_sector.png", 8, 4.5)
+```
+
+```{r}
+#| label: fig-sector-facets
+#| fig-cap: "Electricity demand by sector, each on its own scale"
+#| fig-width: 8
+#| fig-height: 5
+show_save(
+  ggplot(by_sector, aes(year, twh)) +
+    geom_line(colour = "black", linewidth = 0.6) +
+    facet_wrap(~ sector, scales = "free_y") +
+    scale_x_continuous(breaks = c(2020, 2035, 2050)) +
+    scale_y_continuous(labels = comma, limits = c(0, NA),
+                       expand = expansion(mult = c(0, 0.05))) +
+    labs(title = "Each Sector's Growth Path",
+         subtitle = "Each panel has its own y-axis scale",
+         x = "Year", y = "Annual Electricity Demand (TWh)"),
+  "3b_by_sector_facets.png", 8, 5)
+```
+
+```{r}
+#| label: tbl-sector
+#| tbl-cap: "Growth in demand by sector, 2020–2050"
+knitr::kable(sector_growth |> mutate(across(where(is.numeric), \(x) round(x, 1))),
+             col.names = c("Sector", "2020 (TWh)", "2050 (TWh)", "Growth (TWh)", "Share of growth (%)"))
+```
+
+
+
+```{r}
+#| label: ets-fit
+ets_fit <- train |>
+  model(
+    auto   = ETS(twh),                                              # chosen by AICc
+    manual = ETS(twh ~ error("A") + trend("A") + season("N"))       # ETS(A,A,N)
+  )
+
+ets_fc  <- ets_fit |> forecast(h = nrow(test))
+ets_acc <- accuracy(ets_fc, elec) |> select(.model, RMSE, MAE, MAPE)
+
+ets_auto_name <- model_sum(ets_fit$auto[[1]])
+ets_rmse <- setNames(ets_acc$RMSE, ets_acc$.model)
+```
+
+```{r}
+#| label: fig-ets-auto
+#| fig-cap: "Automatically selected ETS: forecast vs. actual demand, 2045–2050"
+#| fig-width: 7
+#| fig-height: 4
+show_save(
+  ets_fc |>
+    filter(.model == "auto") |>
+    autoplot(elec) +
+    labs(title = paste0("Automatically Selected ETS: ", ets_auto_name),
+         subtitle = "Trained 2020–2044 · forecast 2045–2050",
+         x = "Year", y = "Annual Electricity Demand (TWh)"),
+  "4_ets_automatic.png", 7, 4)
+```
+
+```{r}
+#| label: fig-ets-manual
+#| fig-cap: "Manually selected ETS(A,A,N): forecast vs. actual demand, 2045–2050"
+#| fig-width: 7
+#| fig-height: 4
+show_save(
+  ets_fc |>
+    filter(.model == "manual") |>
+    autoplot(elec) +
+    labs(title = "Manually Selected ETS: ETS(A,A,N)",
+         subtitle = "Trained 2020–2044 · forecast 2045–2050",
+         x = "Year", y = "Annual Electricity Demand (TWh)"),
+  "5_ets_manual.png", 7, 4)
+```
+
+```{r}
+#| label: tbl-ets-accuracy
+#| tbl-cap: "ETS test-set accuracy, 2045–2050"
+ets_acc |>
+  mutate(.model = recode(.model, auto = paste("Automatic,", ets_auto_name),
+                                 manual = "Manual, ETS(A,A,N)"),
+         across(where(is.numeric), \(x) round(x, 2))) |>
+  knitr::kable(col.names = c("Model", "RMSE (TWh)", "MAE (TWh)", "MAPE (%)"))
+```
+
+
